@@ -22,7 +22,7 @@ take 30-90 s; after that it starts quickly.
 | `index.html` | the drone flight in real time |
 | `index.html?mode=still` | the final aerial composition as a high-quality still (`&spp=16` by default) |
 
-In the flight view: `Space` pause, `R` restart, `←` / `→` skip 5 s, `F` fullscreen, `H` toggle the HUD.
+In the flight view: `W` `A` `S` `D` take the drone over and fly (`Q` / `E` down / up, `Shift` faster, arrows or mouse drag to look), `R` back to the autopilot from the start, `Space` pause, `[` / `]` skip 5 s, `1` / `2` / `3` quality (auto ~25 fps / 960×540 / Full HD), `F` fullscreen, `H` toggle the HUD, `?` keys.
 
 The page needs a decent GPU. It was developed on a laptop with an integrated GPU, where a 1672x941 frame takes about
 1-2 s offline, so the real-time view drops resolution automatically.

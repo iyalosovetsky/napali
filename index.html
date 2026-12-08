@@ -15,10 +15,15 @@
     background:rgba(3,10,20,.55);box-shadow:inset 0 0 0 1px rgba(127,196,255,.45);color:#cfe6ff;text-decoration:none;opacity:.75;transition:opacity .2s,background .2s}
   #home:hover{opacity:1;background:rgba(3,10,20,.8)}
   #home svg{width:19px;height:19px}
+  #keys{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:2;padding:8px 14px;border-radius:8px;background:rgba(3,10,20,.6);color:#cfe6ff;
+    font-size:12px;letter-spacing:.04em;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .8s}
+  #keys.on{opacity:.9}
+  #keys b{color:#fff;font-weight:600}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<div id="keys"><b>WASD</b> — політ · <b>←→↑↓</b> — поворот · <b>Q/E</b> — вниз/вгору · <b>Shift</b> — швидше · <b>миша</b> — огляд · <b>R</b> — автопольот · <b>пробіл</b> — пауза · <b>1/2/3</b> — якість · <b>?</b> — підказка</div>
 <div id="load"><div id="loadtxt">Generating terrain</div><div class="bar"><i id="loadbar"></i></div></div>
 <a id="home" href="../house/" title="Назад у будинок" aria-label="Назад у будинок" onclick="if(history.length<2&&/\/house\//.test(document.referrer)){window.close();if(window.closed)return false}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 11l8-7 8 7"/><path d="M6 9.5V20h4.5v-5.5h3V20H18V9.5"/></svg></a>
 <script>
@@ -5133,25 +5138,67 @@ window.renderAt = async (t, spp = 4, shutter = 0.5, idx = 0, fps = 30) => {
   present(true);
   await postFrame(idx);
 };
+const showKeys = (on) => document.getElementById('keys').classList.toggle('on', on);
+let toastT = 0; const toast = (m) => { const el = document.getElementById('keys'), old = el.dataset.full ||= el.innerHTML; el.textContent = m; showKeys(true); clearTimeout(toastT); toastT = setTimeout(() => { showKeys(false); setTimeout(() => { el.innerHTML = old; }, 900); }, 2500); };
 function startDrone() {
   if (Q.has('offline')) { window.__ready = true; return; }
-  let t = num('t', 0), last = performance.now(), paused = false, rs = num('rs', 0.5), slow = 0, fast = 0;
+  let t = num('t', 0), last = performance.now(), paused = false, rs = num('rs', 0.5), ema = 1 / 30, adj = 0, qm = 1; // qm — якість: 1 плавно (авто), 2 баланс, 3 якість
+  // стеля роздільності рендера — Full HD (1920×1080, ?max=ширина×висота): на великому екрані сцену не рендеримо більшою, автопідлаштування — лише нижче
+  const [MW, MH] = (Q.get('max') || '1920x1080').split(/[x×]/).map(Number), cap = () => Math.min(1, MW / cv.width, MH / cv.height);
+  window.__np = () => ({ qm, rs, cap: cap(), w: R && R.w, h: R && R.h, t, pilot: pilot && { pos: pilot.pos.map(Math.round), yaw: +(pilot.yaw / DEG).toFixed(1), pitch: +(pilot.pitch / DEG).toFixed(1), floor: Math.round(Math.max(groundAt(pilot.pos[0], pilot.pos[2]), 0) + 4) } }); // для перевірок
+  // ручне керування: перша клавіша руху (чи перетягування мишею) бере дрон у руки з того місця й ракурсу, де він летів;
+  // R — знову автопольот з початку. Дрон з легкою інерцією, не нижче рельєфу й води (+4 м) і не за межами світу.
+  const MOVE = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']), keys = new Set();
+  let pilot = null, fast2 = false;
+  const takeOver = () => { if (pilot) return; const c = flightCam(t); pilot = { pos: [...c.pos], yaw: Math.atan2(c.f[0], c.f[2]), pitch: -Math.asin(Math.max(-1, Math.min(1, c.f[1]))), vel: [0, 0, 0], vfov: c.vfov }; showKeys(false); };
+  const pilotCam = (dt) => {
+    const P = pilot, k = (c) => keys.has(c) ? 1 : 0;
+    P.yaw += (k('ArrowRight') - k('ArrowLeft')) * 1.5 * dt;
+    P.pitch = Math.max(-80 * DEG, Math.min(80 * DEG, P.pitch + (k('ArrowDown') - k('ArrowUp')) * 1.0 * dt));
+    const { r, u, f } = camBasis(P.yaw, P.pitch);
+    let d = v3.add(v3.add(v3.mul(f, k('KeyW') - k('KeyS')), v3.mul(r, k('KeyD') - k('KeyA'))), [0, k('KeyE') - k('KeyQ'), 0]);
+    const dl = v3.len(d), V = fast2 ? 120 : 30;
+    d = dl > 0 ? v3.mul(d, V / dl) : [0, 0, 0];
+    P.vel = v3.add(P.vel, v3.mul(v3.sub(d, P.vel), 1 - Math.exp(-dt * 3)));
+    P.pos = v3.add(P.pos, v3.mul(P.vel, dt));
+    const m = 60; P.pos[0] = Math.max(RECT[0] + m, Math.min(RECT[0] + RECT[2] - m, P.pos[0])); P.pos[2] = Math.max(RECT[1] + m, Math.min(RECT[1] + RECT[2] - m, P.pos[2]));
+    const floor = Math.max(groundAt(P.pos[0], P.pos[2]), 0) + 4;
+    if (P.pos[1] < floor) { P.pos[1] = floor; P.vel[1] = Math.max(P.vel[1], 0); }
+    P.pos[1] = Math.min(P.pos[1], 2500);
+    return { pos: P.pos, mat: basisMatrix(r, u, f), vfov: P.vfov, speed: v3.len(P.vel), thrust: 9.81 + v3.len(P.vel) * 0.1, f, u, r, settle: 0 };
+  };
   addEventListener('keydown', (e) => {
-    if (e.code === 'Space') paused = !paused;
-    else if (e.key === 'h' || e.key === 'H') hudOn = !hudOn;
-    else if (e.key === 'r' || e.key === 'R') t = 0;
-    else if (e.key === 'ArrowRight') t = Math.min(t + 5, FLIGHT_END);
-    else if (e.key === 'ArrowLeft') t = Math.max(t - 5, 0);
-    else if (e.key === 'f' || e.key === 'F') (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+    fast2 = e.shiftKey;
+    if (MOVE.has(e.code)) { takeOver(); keys.add(e.code); e.preventDefault(); return; }
+    if (e.code === 'Space') { paused = !paused; e.preventDefault(); }
+    else if (e.code === 'KeyH') hudOn = !hudOn;
+    else if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') { qm = +e.code.slice(5); if (qm === 1) rs = 0.3; toast(['', 'Якість: плавно (авто, ~25 к/с)', 'Якість: баланс (960×540)', 'Якість: висока (Full HD, повільно — для паузи)'][qm]); }
+    else if (e.code === 'KeyR') { t = 0; pilot = null; keys.clear(); }
+    else if (e.code === 'BracketRight') t = Math.min(t + 5, FLIGHT_END);
+    else if (e.code === 'BracketLeft') t = Math.max(t - 5, 0);
+    else if (e.code === 'KeyF') (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+    else if (e.key === '?' || e.code === 'Slash') { showKeys(true); setTimeout(() => showKeys(false), 6000); }
   });
+  addEventListener('keyup', (e) => { fast2 = e.shiftKey; keys.delete(e.code); });
+  addEventListener('blur', () => keys.clear());
+  // миша: тягнути — огляд (теж бере керування)
+  let drag = null;
+  cv.addEventListener('pointerdown', (e) => { drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener('pointermove', (e) => { if (!drag) return; takeOver(); pilot.yaw += (e.clientX - drag[0]) * 0.004; pilot.pitch = Math.max(-80 * DEG, Math.min(80 * DEG, pilot.pitch + (e.clientY - drag[1]) * 0.004)); drag = [e.clientX, e.clientY]; });
+  cv.addEventListener('pointerup', () => { drag = null; });
+  showKeys(true); setTimeout(() => showKeys(false), 9000);
   addEventListener('resize', () => { cv.width = innerWidth; cv.height = innerHeight; });
   const loop = (now) => {
     const dt = Math.min((now - last) / 1000, 0.1); last = now;
-    if (!paused) { t += dt; if (t > FLIGHT_END) t = 0; }
-    if (dt > 0.05) { slow++; fast = 0; } else if (dt < 0.03) { fast++; slow = 0; }
-    if (slow > 6) { rs = Math.max(0.25, rs - 0.05); slow = 0; } if (fast > 40) { rs = Math.min(1, rs + 0.05); fast = 0; }
+    if (!paused && !pilot) { t += dt; if (t > FLIGHT_END) t = 0; }
+    // автопідлаштування роздільності за згладженим часом кадру (ціль ~25–32 к/с); старий лічильник «7 повільних кадрів поспіль»
+    // не спрацьовував, коли повільні кадри чергувались зі швидкими (на RX 6600 сцена так і стояла на 6–7 к/с)
+    ema = ema * 0.9 + dt * 0.1; adj += dt;
+    if (adj > 0.5) { adj = 0; if (ema > 1 / 22) rs = Math.max(0.15, rs * 0.88); else if (ema < 1 / 32) rs = Math.min(1, rs * 1.05); }
+    if (qm > 1) rs = Math.min(1, (qm === 2 ? 960 : 1920) / cv.width, (qm === 2 ? 540 : 1080) / cv.height); // 2 — 960×540, 3 — Full HD (без підлаштування)
+    rs = Math.min(rs, cap());
     resize(Math.round(cv.width * rs), Math.round(cv.height * rs));
-    const cam = flightCam(t);
+    const cam = pilot ? pilotCam(paused ? 0 : dt) : flightCam(t);
     clearAcc(); renderSample(cam, t, [0, 0], false);
     setLook(cam); drawHUD(t, cam); uploadHUD();
     present(true);
